@@ -8,6 +8,7 @@ import { Avatar } from '../components/ui'
 import { Overlay } from '../components/Overlay'
 import CardMenu from '../components/CardMenu'
 import ConfirmDialog from '../components/ConfirmDialog'
+import ShareDialog from '../components/ShareDialog'
 import { hueFor, timeAgo } from '../format'
 
 const FILTERS = [
@@ -16,20 +17,13 @@ const FILTERS = [
   { key: 'owned', label: 'Owned by me' },
   { key: 'shared', label: 'Shared with me' },
 ]
-const SORTS = {
-  edited: { label: 'Last edited', compare: (a, b) => new Date(b.updated_at) - new Date(a.updated_at) },
-  name: { label: 'Name', compare: (a, b) => a.title.localeCompare(b.title) },
-  words: { label: 'Longest', compare: (a, b) => (b.word_count ?? 0) - (a.word_count ?? 0) },
-}
 const ACCESS = { owner: 'Owner', editor: 'Can edit', viewer: 'Can view' }
-const readMinutes = (words) => Math.max(1, Math.round(words / 220))
 const editedToday = (date) => Date.now() - new Date(date) < 86400000
 
 function DocCard({ doc, onStar, onEdit, onRemove, onCopy }) {
-  const lines = (doc.preview_text ?? '').split('\n').filter(Boolean).slice(0, 7)
+  const lines = (doc.preview_text ?? '').split('\n').filter(Boolean).slice(0, 5)
   const people = [{ id: doc.owner_id, name: doc.owner_name, avatar_url: doc.owner_avatar_url }, ...(doc.members ?? [])]
   const extra = Math.max(0, (doc.member_count ?? 0) + 1 - people.length)
-  const words = doc.word_count ?? 0
   const fresh = editedToday(doc.updated_at)
   const AccessIcon = doc.permission === 'owner' ? Crown : doc.permission === 'editor' ? PencilSimple : Eye
   return (
@@ -37,15 +31,25 @@ function DocCard({ doc, onStar, onEdit, onRemove, onCopy }) {
       <div className="docs-card-media">
         <Link to={`/docs/${doc.id}`} className="docs-card-stage" tabIndex={-1} aria-hidden="true">
           <span className="docs-sheet">
-            <strong className="docs-sheet-title">{doc.title}</strong>
             {lines.length
               ? lines.map((line, index) => <span key={index} className={index === 0 && line.length < 70 ? 'docs-sheet-lead' : ''}>{line}</span>)
               : <span className="docs-sheet-blank"><i /><i /><i /><i /></span>}
           </span>
         </Link>
-        <div className="docs-card-overlay">
-          <span className="docs-card-pill"><AccessIcon size={13} weight="bold" /> {ACCESS[doc.permission]}</span>
-          <span className="docs-card-tools">
+      </div>
+
+      <div className="docs-card-body">
+        <div className="docs-card-head">
+          <div className="docs-card-heading">
+            <h2><Link to={`/docs/${doc.id}`} className="docs-card-link">{doc.title}</Link></h2>
+            <p className="docs-card-sub">
+              <time className={`docs-card-status ${fresh ? 'fresh' : ''}`} dateTime={doc.updated_at} title={new Date(doc.updated_at).toLocaleString()}>
+                Edited {timeAgo(doc.updated_at)}
+              </time>
+              <span className="docs-card-status docs-access"><AccessIcon size={13} weight="bold" /> {ACCESS[doc.permission]}</span>
+            </p>
+          </div>
+          <span className="docs-card-tools docs-card-actions">
             <button type="button" className="docs-glass" onClick={() => onCopy(doc)} aria-label={`Copy link to ${doc.title}`} title="Copy link">
               <LinkSimple size={16} weight="bold" />
             </button>
@@ -60,21 +64,6 @@ function DocCard({ doc, onStar, onEdit, onRemove, onCopy }) {
               ] : [{ label: 'Leave document', icon: SignOut, danger: true, onClick: () => onRemove(doc) }]),
             ]} />
           </span>
-        </div>
-      </div>
-
-      <div className="docs-card-body">
-        <div className="docs-card-head">
-          <div className="docs-card-heading">
-            <h2><Link to={`/docs/${doc.id}`} className="docs-card-link">{doc.title}</Link></h2>
-            <p className="docs-card-sub">
-              <span>{words ? `${readMinutes(words)} min read` : 'Not started'}</span>
-              <time className={`docs-card-status ${fresh ? 'fresh' : ''}`} dateTime={doc.updated_at} title={new Date(doc.updated_at).toLocaleString()}>
-                Edited {timeAgo(doc.updated_at)}
-              </time>
-            </p>
-          </div>
-          <p className="docs-card-count"><strong>{words.toLocaleString('en')}</strong> words</p>
         </div>
         {doc.description && <p className="docs-card-desc">{doc.description}</p>}
         <div className="docs-card-foot">
@@ -163,7 +152,7 @@ function Invitations({ invitations, onAnswered }) {
               <small>{invitation.inviter_name} invited you to {invitation.permission === 'editor' ? 'edit' : 'view'} · {timeAgo(invitation.created_at)}</small>
             </span>
             <button type="button" className="btn btn-ghost btn-sm" onClick={() => answer(invitation, 'reject')} disabled={!!busy}>{busy === `${invitation.id}reject` ? 'Declining…' : 'Decline'}</button>
-            <button type="button" className="btn btn-primary btn-sm" onClick={() => answer(invitation, 'accept')} disabled={!!busy}><Check size={15} weight="bold" /> {busy === `${invitation.id}accept` ? 'Joining…' : 'Accept'}</button>
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => answer(invitation, 'accept')} disabled={!!busy}><Check size={15} weight="bold" /> {busy === `${invitation.id}accept` ? 'Joining…' : 'Join document'}</button>
           </li>
         ))}
       </ul>
@@ -178,12 +167,12 @@ export default function DocsHome({ user }) {
   const [error, setError] = useState('')
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState('all')
-  const [sort, setSort] = useState('edited')
-  const [notice, setNotice] = useState('')
   const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState(null)
   const [removing, setRemoving] = useState(null)
   const [reload, setReload] = useState(0)
+  const [sharing, setSharing] = useState(null)
+  const [notice, setNotice] = useState('')
 
   useEffect(() => {
     let active = true
@@ -213,6 +202,7 @@ export default function DocsHome({ user }) {
     if (doc.permission === 'owner') await api(`/docs/${doc.id}`, { method: 'DELETE' })
     else await api(`/docs/${doc.id}/members/${user.id}`, { method: 'DELETE' })
     setDocs((list) => list.filter((item) => item.id !== doc.id))
+    setNotice(doc.permission === 'owner' ? `"${doc.title}" was deleted.` : `You left "${doc.title}".`)
     setRemoving(null)
   }
 
@@ -225,29 +215,31 @@ export default function DocsHome({ user }) {
     }
   }
 
-  const copyLink = async (doc) => {
-    try {
-      await navigator.clipboard.writeText(`${window.location.origin}/docs/${doc.id}`)
-      setNotice('Link copied. Only people you invite can open it.')
-    } catch { setNotice('Could not copy the link') }
-    setTimeout(() => setNotice(''), 2600)
-  }
+  const copyLink = (doc) => setSharing(doc)
 
   const matches = (doc, key) => key === 'all' || (key === 'starred' ? doc.starred : key === 'owned' ? doc.permission === 'owner' : doc.permission !== 'owner')
   const counts = Object.fromEntries(FILTERS.map(({ key }) => [key, (docs ?? []).filter((doc) => matches(doc, key)).length]))
   const shown = (docs ?? []).filter((doc) => matches(doc, filter))
-    .sort((a, b) => (filter === 'all' && a.starred !== b.starred ? (a.starred ? -1 : 1) : SORTS[sort].compare(a, b)))
+    .sort((a, b) => (filter === 'all' && a.starred !== b.starred ? (a.starred ? -1 : 1) : new Date(b.updated_at) - new Date(a.updated_at)))
   return (
-    <div className="page docs-home">
-      <header className="docs-home-head">
-        <div>
-          <h1>Docs</h1>
-          <p>Write research documents together, in real time. Everyone sees each other's cursors and changes save automatically.</p>
+    <div className="page workspace-page docs-home">
+      <header className="workspace-hero docs-home-head">
+        <div className="workspace-hero-copy">
+          <p className="workspace-eyebrow"><FileText size={16} weight="bold" /> COLLABORATIVE WRITING</p>
+          <h1>Research workspace</h1>
+          <p>Draft and collaborate on research in real time.</p>
+          <button type="button" className="btn btn-primary" onClick={() => setCreating(true)}><Plus size={18} weight="bold" /> New document</button>
         </div>
-        <button type="button" className="btn btn-primary" onClick={() => setCreating(true)}><Plus size={18} weight="bold" /> New document</button>
+        <div className="workspace-hero-art" aria-hidden="true">
+          <span className="workspace-hero-orbit workspace-hero-orbit-one" />
+          <span className="workspace-hero-orbit workspace-hero-orbit-two" />
+          <span className="workspace-hero-icon"><FileText size={42} weight="duotone" /></span>
+          <span className="workspace-hero-tag">Collaborative Research</span>
+        </div>
       </header>
 
       {invitations.length > 0 && <Invitations invitations={invitations} onAnswered={answered} />}
+      {notice && <p className="notice" role="status">{notice}</p>}
 
       <div className="docs-toolbar-line">
         <div className="docs-filter" role="tablist" aria-label="Show documents">
@@ -263,13 +255,9 @@ export default function DocsHome({ user }) {
           <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search titles and descriptions" maxLength={120} />
           {query && <button type="button" onClick={() => setQuery('')} aria-label="Clear search"><X size={15} /></button>}
         </label>
-        <select className="docs-sort" value={sort} onChange={(event) => setSort(event.target.value)} aria-label="Sort documents">
-          {Object.entries(SORTS).map(([key, item]) => <option key={key} value={key}>{item.label}</option>)}
-        </select>
       </div>
-      {notice && <p className="docs-notice" role="status"><Check size={15} weight="bold" /> {notice}</p>}
 
-      {error && <p className="alert" role="alert">{error}</p>}
+      {error && <p className="alert" role="alert">{error} <button type="button" className="link-btn" onClick={() => setReload((value) => value + 1)}>Try again</button></p>}
 
       {docs === null ? (
         <div className="docs-grid" aria-busy="true">{[0, 1, 2, 3].map((i) => <div key={i} className="docs-card docs-card-skeleton skeleton" />)}</div>
@@ -286,6 +274,7 @@ export default function DocsHome({ user }) {
         </div>
       )}
 
+      {sharing && <ShareDialog title={sharing.title} url={`${window.location.origin}/docs/${sharing.id}`} description="Only invited people can open this private document." onClose={() => setSharing(null)} />}
       {creating && <DocDetailsDialog onClose={() => setCreating(false)} onSaved={(doc) => navigate(`/docs/${doc.id}`)} />}
       {editing && <DocDetailsDialog doc={editing} onClose={() => setEditing(null)} onSaved={(doc) => { setEditing(null); setDocs((list) => list.map((item) => (item.id === doc.id ? { ...item, ...doc } : item))); setReload((n) => n + 1) }} />}
       {removing && (

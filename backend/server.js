@@ -1121,12 +1121,14 @@ app.get('/api/communities/:id', auth, async (req, res) => {
 
 app.get('/api/communities/:id/members', auth, async (req, res) => {
   if (!isPgBigId(req.params.id)) return res.status(404).json({ error: 'Community not found' })
+  const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 120) : ''
+  const pattern = `%${q.replace(/[\\%_]/g, '\\$&')}%`
   const { rows } = await pool.query(`SELECT cm.user_id, cm.role, cm.joined_at, u.name,
       u.profile_image_id
     FROM community_members cm JOIN users u ON u.id = cm.user_id
-    WHERE cm.community_id = $1
+    WHERE cm.community_id = $1 AND ($2 = '' OR u.name ILIKE $3)
     ORDER BY CASE cm.role WHEN 'owner' THEN 0 WHEN 'moderator' THEN 1 ELSE 2 END, cm.joined_at
-    LIMIT 100`, [req.params.id])
+    LIMIT 100`, [req.params.id, q, pattern])
   const exists = await pool.query('SELECT 1 FROM communities WHERE id = $1', [req.params.id])
   if (!exists.rowCount) return res.status(404).json({ error: 'Community not found' })
   res.json(rows.map(({ profile_image_id, ...member }) => ({
@@ -2231,6 +2233,21 @@ app.get('/api/events/:id', auth, async (req, res) => {
     FROM events e JOIN users creator ON creator.id = e.created_by WHERE e.id = $1`, [req.params.id, req.userId])
   if (!rows[0]) return res.status(404).json({ error: 'Event not found' })
   res.json(rows[0])
+})
+
+app.get('/api/events/:id/participants', auth, async (req, res) => {
+  if (!isPgBigId(req.params.id)) return res.status(404).json({ error: 'Event not found' })
+  const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 120) : ''
+  const pattern = `%${q.replace(/[\\%_]/g, '\\$&')}%`
+  const { rows } = await pool.query(`SELECT er.user_id, er.registered_at, u.name,
+      CASE WHEN u.profile_image_id IS NULL THEN NULL ELSE '/api/images/' || u.profile_image_id::text END AS avatar_url
+    FROM event_registrations er JOIN users u ON u.id = er.user_id
+    WHERE er.event_id = $1 AND ($2 = '' OR u.name ILIKE $3)
+    ORDER BY er.registered_at, u.name LIMIT 100`,
+  [req.params.id, q, pattern])
+  const exists = await pool.query('SELECT 1 FROM events WHERE id = $1', [req.params.id])
+  if (!exists.rowCount) return res.status(404).json({ error: 'Event not found' })
+  res.json(rows)
 })
 
 app.patch('/api/events/:id', auth, requireEventOrganizer, async (req, res) => {
