@@ -12,7 +12,7 @@ import {
   useHocuspocusEvent, useHocuspocusProvider, useHocuspocusSyncStatus,
 } from '@hocuspocus/provider-react'
 import {
-  ArrowClockwise, ArrowCounterClockwise, ArrowLeft, Check, Code, Eye, FilePdf, FileText,
+  ArrowClockwise, ArrowCounterClockwise, ArrowLeft, Check, Code, Copy, Eye, FilePdf, FileText,
   ListBullets, ListNumbers, MagnifyingGlass, Minus, NotePencil, PencilSimple, Quotes, ShareNetwork, SignOut,
   TextAlignCenter, TextAlignJustify, TextAlignLeft, TextAlignRight, TextB, TextHOne, TextHTwo, TextItalic,
   TextStrikethrough, TextT, Trash, UserPlus, X,
@@ -255,6 +255,16 @@ function ShareDialog({ doc, viewer, onClose, onLeave }) {
   const [error, setError] = useState('')
   const owner = doc.permission === 'owner'
   const canInvite = doc.permission !== 'viewer'
+  const shareUrl = `${window.location.origin}/docs/${doc.id}`
+
+  const copyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(shareUrl)
+      setNotice('Link copied. Only people with access can open this document.')
+    } catch {
+      setError('Could not copy the link.')
+    }
+  }
 
   const load = useCallback(() => api(`/docs/${doc.id}/members`).then(setAccess).catch((err) => setError(err.message)), [doc.id])
   useEffect(() => { load() }, [load])
@@ -310,6 +320,12 @@ function ShareDialog({ doc, viewer, onClose, onLeave }) {
         <button type="button" className="icon-btn" onClick={onClose} aria-label="Close"><X size={18} /></button>
       </header>
       <div className="docs-dialog-body">
+        <strong className="share-dialog-title">{doc.title}</strong>
+        <label className="share-dialog-link">
+          <span className="sr-only">Document share link</span>
+          <input value={shareUrl} readOnly onFocus={(event) => event.target.select()} />
+        </label>
+        <button type="button" className="btn btn-primary" onClick={copyLink}><Copy size={16} /> Copy link</button>
         {canInvite && (
           <>
             <div className="docs-invite-row">

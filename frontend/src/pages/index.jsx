@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, NavLink, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
-  Users, MapPin, Clock, FilePdf, Copy, Check, PaperPlaneRight, UploadSimple,
+  MapPin, Clock, FilePdf, Copy, Check, PaperPlaneRight, UploadSimple,
   ChatCircle, SealCheck, CaretDown, Plus, X, Bell, Trash, UserPlus, BookmarkSimple,
   MagicWand, CheckCircle, Circle, Warning, MagnifyingGlass, ArrowRight, ArrowLeft, BookOpenText, PenNib,
   Buildings, CalendarBlank, LinkSimple, PencilSimple, UserCircle, Palette, IdentificationCard, LockKey, ShareNetwork, EyeSlash, ArrowCounterClockwise, Question,
@@ -34,6 +34,7 @@ import { useLoginGate } from '../login-gate'
 import ReelShareCard from '../components/ReelShareCard'
 import CloseFriendsModal from '../components/stories/CloseFriendsModal'
 import { Linkify } from '../components/RichText'
+import ShareDialog from '../components/ShareDialog'
 
 function parseDate(value) {
   if (!value) return null
@@ -70,24 +71,6 @@ function storeHiddenCommunities(ids) {
   try { localStorage.setItem(HIDDEN_COMMUNITIES_KEY, JSON.stringify(ids.slice(-500))) } catch {}
 }
 
-async function shareCommunity(community) {
-  const url = `${window.location.origin}/communities/${community.id}`
-  if (navigator.share) {
-    try {
-      await navigator.share({ title: community.name, text: `Join ${community.name} on SNARP`, url })
-      return 'Shared.'
-    } catch (err) {
-      if (err.name === 'AbortError') return ''
-    }
-  }
-  try {
-    await navigator.clipboard.writeText(url)
-    return 'Link copied. Paste it anywhere to invite people.'
-  } catch {
-    return `Copy this link to share: ${url}`
-  }
-}
-
 function CommunityTabs() {
   return (
     <nav className="papers-tabs" aria-label="Communities">
@@ -98,7 +81,7 @@ function CommunityTabs() {
   )
 }
 
-function CommunityCard({ community, hidden, onMembership, onShare, onHide, onRestore }) {
+function CommunityCard({ community, hidden, membershipBusy, onMembership, onShare, onHide, onRestore }) {
   const owner = community.membership_role === 'owner'
   const lines = (community.description ?? '').split('\n').filter(Boolean).slice(0, 5)
   const members = community.members ?? []
@@ -143,6 +126,7 @@ function CommunityCard({ community, hidden, onMembership, onShare, onHide, onRes
           </div>
           <p className="docs-card-count"><strong>{community.member_count}</strong> member{community.member_count === 1 ? '' : 's'}</p>
         </div>
+        {community.description && <p className="docs-card-desc community-card-desc">{community.description}</p>}
         <div className="docs-card-foot">
           <span className="docs-avatars">
             {members.map((person) => <Avatar key={person.id} name={person.name} src={person.avatar_url} size="sm" />)}
@@ -151,8 +135,8 @@ function CommunityCard({ community, hidden, onMembership, onShare, onHide, onRes
           <span className="docs-people-label" title={`Created by ${community.creator_name}`}>By {community.creator_name}</span>
           {owner || hidden
             ? <Link to={`/communities/${community.id}`} className="btn btn-primary docs-card-open" tabIndex={-1}><ArrowRight size={14} weight="bold" /> Open</Link>
-            : <button type="button" className={`btn docs-card-open ${community.joined ? 'btn-ghost' : 'btn-primary'}`} onClick={() => onMembership(community)}>
-              {community.joined ? 'Leave' : <><Plus size={14} weight="bold" /> Join</>}
+            : <button type="button" className={`btn docs-card-open ${community.joined ? 'btn-ghost' : 'btn-primary'}`} onClick={() => onMembership(community)} disabled={membershipBusy === String(community.id)}>
+              {membershipBusy === String(community.id) ? 'Updating…' : community.joined ? 'Leave' : <><Plus size={14} weight="bold" /> Join</>}
             </button>}
         </div>
       </div>
@@ -172,6 +156,8 @@ export function Communities() {
   const [hiddenIds, setHiddenIds] = useState(readHiddenCommunities)
   const [showHidden, setShowHidden] = useState(false)
   const [flash, setFlash] = useState('')
+  const [membershipBusy, setMembershipBusy] = useState('')
+  const [sharing, setSharing] = useState(null)
   const requestKey = `${query}:${communityPage}:${refresh}`
   useEffect(() => {
     let active = true
@@ -184,17 +170,29 @@ export function Communities() {
   const loading = result.key !== requestKey
   const error = actionError || (result.key === requestKey ? result.error : '')
   const membership = async (community) => {
+    if (membershipBusy === String(community.id)) return
     if (community.joined && !(await askConfirm({ title: `Leave ${community.name}?`, message: 'You can join again at any time.', confirmText: 'Leave' }))) return
+    setMembershipBusy(String(community.id))
     try {
-      await api(`/communities/${community.id}/membership`, { method: 'PUT', body: { joined: !community.joined } })
+      const { joined } = await api(`/communities/${community.id}/membership`, { method: 'PUT', body: { joined: !community.joined } })
+      setResult((current) => ({
+        ...current,
+        items: current.items.map((item) => item.id === community.id
+          ? {
+              ...item,
+              joined,
+              membership_role: joined ? 'member' : null,
+              member_count: Math.max(0, item.member_count + (joined ? 1 : -1)),
+            }
+          : item),
+      }))
       setActionError('')
-      setFlash(community.joined ? `You left ${community.name}.` : `You joined ${community.name}.`)
-      setRefresh((value) => value + 1)
+      setFlash(joined ? `You joined ${community.name}.` : `You left ${community.name}.`)
     } catch (err) { setActionError(err.message) }
+    finally { setMembershipBusy('') }
   }
   const share = async (community) => {
-    const message = await shareCommunity(community)
-    if (message) setFlash(message)
+    setSharing(community)
   }
   const hide = (community) => {
     const next = [...new Set([...hiddenIds, String(community.id)])]
@@ -220,10 +218,21 @@ export function Communities() {
     finally { setSaving(false) }
   }
   return (
-    <div className="page">
-      <PageHeader title="Communities" sub="Join research groups, share them with others and keep your list tidy.">
-        {!creating && <button className="btn btn-primary" onClick={() => setCreating(true)}><Plus size={16} /> New community</button>}
-      </PageHeader>
+    <div className="page workspace-page communities-page">
+      <header className="workspace-hero community-hero">
+        <div className="workspace-hero-copy">
+          <p className="workspace-eyebrow"><Buildings size={16} weight="bold" /> RESEARCH NETWORK</p>
+          <h1>Find your research community</h1>
+          <p>Meet collaborators, exchange ideas, and build momentum around the questions that matter.</p>
+          {!creating && <button className="btn btn-primary" onClick={() => setCreating(true)}><Plus size={17} weight="bold" /> Create a community</button>}
+        </div>
+        <div className="workspace-hero-art" aria-hidden="true">
+          <span className="workspace-hero-orbit workspace-hero-orbit-one" />
+          <span className="workspace-hero-orbit workspace-hero-orbit-two" />
+          <span className="workspace-hero-icon"><Buildings size={64} weight="duotone" /></span>
+          <span className="workspace-hero-tag"><UsersThree size={15} weight="bold" /> Shared discovery</span>
+        </div>
+      </header>
       <div className="community-toolbar">
         <CommunityTabs />
         <div className="field community-search" role="search">
@@ -244,8 +253,9 @@ export function Communities() {
           <button type="button" className="link-btn" onClick={() => setShowHidden(!showHidden)}>{showHidden ? 'Back to my list' : 'Show them'}</button>
         </p>
       )}
-      {loading ? <p className="muted-sm">Loading communities…</p> : visible.length ? <div className="docs-grid community-grid">{visible.map((community) => <CommunityCard key={community.id} community={community} hidden={isHidden(community)} onMembership={membership} onShare={share} onHide={hide} onRestore={restore} />)}</div> : <div className="panel empty"><h3>{showHidden ? 'Nothing removed on this device' : query ? 'No communities match your search' : 'No communities yet'}</h3></div>}
+      {loading ? <p className="muted-sm">Loading communities…</p> : visible.length ? <div className="docs-grid community-grid">{visible.map((community) => <CommunityCard key={community.id} community={community} hidden={isHidden(community)} membershipBusy={membershipBusy} onMembership={membership} onShare={share} onHide={hide} onRestore={restore} />)}</div> : <div className="panel empty"><h3>{showHidden ? 'Nothing removed on this device' : query ? 'No communities match your search' : 'No communities yet'}</h3>{error && <button type="button" className="btn btn-ghost" onClick={() => setRefresh((value) => value + 1)}>Try again</button>}</div>}
       {!loading && (communityPage > 1 || result.hasMore) && <div className="paper-pagination"><button className="btn btn-ghost" onClick={() => setCommunityPage((value) => Math.max(1, value - 1))} disabled={communityPage <= 1}>Previous</button><span className="muted-sm">Page {communityPage}</span><button className="btn btn-ghost" onClick={() => setCommunityPage((value) => value + 1)} disabled={!result.hasMore}>Next</button></div>}
+      {sharing && <ShareDialog title={sharing.name} url={`${window.location.origin}/communities/${sharing.id}`} description="Join this community on SNARP." onClose={() => setSharing(null)} />}
     </div>
   )
 }
@@ -253,7 +263,6 @@ export function Communities() {
 export function CommunityDetail({ user }) {
   const { id } = useParams()
   const navigate = useNavigate()
-  const [flash, setFlash] = useState('')
   const [community, setCommunity] = useState(null)
   const [members, setMembers] = useState([])
   const [posts, setPosts] = useState([])
@@ -261,36 +270,41 @@ export function CommunityDetail({ user }) {
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
+  const [joinBusy, setJoinBusy] = useState(false)
+  const [sharing, setSharing] = useState(false)
+  const [memberQuery, setMemberQuery] = useState('')
   const [page, setPage] = useState(1)
   const [hasMore, setHasMore] = useState(false)
   const [edit, setEdit] = useState(false)
   const load = async () => {
     try {
-      const [detail, discussion, memberList] = await Promise.all([api(`/communities/${id}`), api(`/communities/${id}/posts?page=${page}`), api(`/communities/${id}/members`)])
+      const [detail, discussion, memberList] = await Promise.all([api(`/communities/${id}`), api(`/communities/${id}/posts?page=${page}`), api(`/communities/${id}/members?q=${encodeURIComponent(memberQuery.trim())}`)])
       setCommunity(detail); setPosts(discussion.items); setHasMore(discussion.hasMore); setMembers(memberList); setError('')
     } catch (err) { setError(err.message) }
     finally { setLoading(false) }
   }
   useEffect(() => {
     let active = true
-    Promise.all([api(`/communities/${id}`), api(`/communities/${id}/posts?page=${page}`), api(`/communities/${id}/members`)])
+    Promise.all([api(`/communities/${id}`), api(`/communities/${id}/posts?page=${page}`), api(`/communities/${id}/members?q=${encodeURIComponent(memberQuery.trim())}`)])
       .then(([detail, discussion, memberList]) => {
         if (active) { setCommunity(detail); setPosts(discussion.items); setHasMore(discussion.hasMore); setMembers(memberList); setError('') }
       })
       .catch((err) => { if (active) setError(err.message) })
       .finally(() => { if (active) setLoading(false) })
     return () => { active = false }
-  }, [id, page])
+  }, [id, page, memberQuery])
   const join = async () => {
     if (community.membership_role && !(await askConfirm({ title: `Leave ${community.name}?`, message: 'You can join again at any time.', confirmText: 'Leave' }))) return
+    if (joinBusy) return
+    setJoinBusy(true)
     try {
       await api(`/communities/${id}/membership`, { method: 'PUT', body: { joined: !community.membership_role } })
       await load()
     } catch (err) { setError(err.message) }
+    finally { setJoinBusy(false) }
   }
   const share = async () => {
-    const message = await shareCommunity(community)
-    if (message) setFlash(message)
+    setSharing(true)
   }
   const disband = async () => {
     if (!(await askConfirm({ title: `Disband ${community.name}?`, message: 'This deletes the community, its discussions and its member list for everyone. It cannot be undone.', confirmText: 'Disband' }))) return
@@ -324,7 +338,7 @@ export function CommunityDetail({ user }) {
   const canManage = ['owner', 'moderator'].includes(community.membership_role) || ['admin', 'moderator'].includes(user?.role)
   const canManageMembers = community.membership_role === 'owner' || ['admin', 'moderator'].includes(user?.role)
   const canEditCommunity = community.membership_role === 'owner' || ['admin', 'moderator'].includes(user?.role)
-  return <div className="page community-layout">
+  return <div className="page workspace-page community-layout community-detail-page">
     <div className="community-main">
       <PageHeader title={community.name} sub={`${community.category} · ${community.member_count} ${community.member_count === 1 ? 'member' : 'members'} · Started by ${community.creator_name}`}>
         <div className="form-actions">
@@ -332,11 +346,10 @@ export function CommunityDetail({ user }) {
           {canEditCommunity && <button className="btn btn-ghost" onClick={() => setEdit(!edit)}>{edit ? 'Cancel edit' : 'Edit'}</button>}
           {community.membership_role === 'owner'
             ? <button className="btn btn-ghost btn-danger" onClick={disband}><Trash size={16} /> Disband</button>
-            : <button className={`btn ${community.membership_role ? 'btn-ghost' : 'btn-primary'}`} onClick={join}>{community.membership_role ? 'Leave community' : 'Join community'}</button>}
+            : <button className={`btn ${community.membership_role ? 'btn-ghost' : 'btn-primary'}`} onClick={join} disabled={joinBusy}>{joinBusy ? 'Updating…' : community.membership_role ? 'Leave community' : 'Join community'}</button>}
         </div>
       </PageHeader>
       {error && <p className="alert" role="alert">{error}</p>}
-      {flash && <p className="notice" role="status">{flash}</p>}
       {edit && canEditCommunity && <form className="panel form-panel community-edit" onSubmit={update}><div className="form-row"><div className="field"><label htmlFor="ce-name">Name</label><input id="ce-name" maxLength={100} required value={community.name} onChange={(e) => setCommunity({ ...community, name: e.target.value })} /></div><div className="field"><label htmlFor="ce-topic">Topic</label><input id="ce-topic" maxLength={120} required value={community.category} onChange={(e) => setCommunity({ ...community, category: e.target.value })} /></div></div><div className="field"><label htmlFor="ce-desc">Description</label><textarea id="ce-desc" rows={3} maxLength={2000} value={community.description} onChange={(e) => setCommunity({ ...community, description: e.target.value })} /></div><div className="form-actions"><button className="btn btn-primary" disabled={saving}>Save changes</button></div></form>}
       {community.membership_role
         ? <form className="panel composer community-post-form" onSubmit={post}><Avatar name={user.name} src={user.avatar_url} /><div className="composer-main"><label htmlFor="community-post-body" className="sr-only">Start a discussion</label><textarea id="community-post-body" rows={2} maxLength={5000} required value={body} onChange={(e) => setBody(e.target.value)} placeholder="Start a discussion: a question, an update or a collaboration idea" /><div className="composer-foot"><button className="btn btn-primary btn-sm" disabled={saving || !body.trim()}>{saving ? 'Posting…' : 'Post'}</button></div></div></form>
@@ -361,9 +374,15 @@ export function CommunityDetail({ user }) {
       </section>
       <section className="panel rail-card">
         <div className="rail-head"><h3>Members</h3><span className="muted-sm">{community.member_count}</span></div>
+        <label className="field community-member-search">
+          <span className="sr-only">Search members</span>
+          <input type="search" value={memberQuery} onChange={(event) => setMemberQuery(event.target.value)} placeholder="Search members" maxLength={120} />
+        </label>
         <div className="community-member-list">{members.map((member) => <div className="community-member" key={member.user_id}><Avatar name={member.name} src={member.avatar_url} size="sm" /><span><Link to={`/users/${member.user_id}`}>{member.name}</Link><small>{member.role}</small></span>{canManageMembers && member.role !== 'owner' && <button className="btn btn-ghost btn-sm" onClick={() => updateMemberRole(member, member.role === 'moderator' ? 'member' : 'moderator')}>{member.role === 'moderator' ? 'Remove mod' : 'Make mod'}</button>}</div>)}</div>
-        {members.length === 100 && <p className="muted-sm">Showing the first 100 members.</p>}
+        {members.length === 0 && <p className="muted-sm">{memberQuery ? 'No members match your search.' : 'No members yet.'}</p>}
+        {members.length === 100 && !memberQuery && <p className="muted-sm">Showing the first 100 members.</p>}
       </section>
+      {sharing && <ShareDialog title={community.name} url={`${window.location.origin}/communities/${community.id}`} description="Join this community on SNARP." onClose={() => setSharing(false)} />}
     </aside>
   </div>
 }
@@ -602,25 +621,55 @@ export function PaperDetail({ user, onLogout }) {
   </div>
 }
 
-function EventCard({ event, onRegister }) {
+function EventCard({ event, registrationBusy, onRegister, onShare }) {
   const startsAt = new Date(event.starts_at)
   const full = event.capacity !== null && event.registration_count >= event.capacity
+  const capacityProgress = event.capacity > 0
+    ? Math.min(100, Math.round((event.registration_count / event.capacity) * 100))
+    : null
   return (
-    <article className="panel event">
-      <div className="event-date">
-        <b>{startsAt.toLocaleDateString(undefined, { day: '2-digit' })}</b>
-        <span>{startsAt.toLocaleDateString(undefined, { month: 'short' })}</span>
+    <article className="docs-card event-card" style={{ '--doc-hue': hueFor(event.id) }}>
+      <div className="docs-card-media">
+        <Link to={`/events/${event.id}`} className="docs-card-stage" tabIndex={-1} aria-hidden="true">
+          <span className="event-card-stage">
+            <span className="event-date">
+              <CalendarBlank size={15} weight="bold" aria-hidden="true" />
+              <b>{startsAt.toLocaleDateString(undefined, { day: '2-digit' })}</b>
+              <span>{startsAt.toLocaleDateString(undefined, { month: 'short' })}</span>
+            </span>
+            <span className="event-card-type">{event.kind}</span>
+          </span>
+        </Link>
+        <div className="docs-card-overlay">
+          <span className="docs-card-pill"><CalendarBlank size={13} weight="bold" /> {event.registered ? 'Joined' : 'Upcoming'}</span>
+          <span className="docs-card-tools">
+            <button type="button" className="docs-glass" onClick={() => onShare(event)} aria-label={`Share ${event.title}`} title="Share"><ShareNetwork size={16} weight="bold" /></button>
+          </span>
+        </div>
       </div>
-      <div className="event-body">
-        <span className="tag">{event.kind}</span>
-        <h3><Link to={`/events/${event.id}`}>{event.title}</Link></h3>
-        <p className="muted-sm">
-          <Clock size={14} /> {startsAt.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })} <MapPin size={14} /> {event.location} <Users size={14} /> {event.registration_count} registered{event.capacity ? ` / ${event.capacity}` : ''}
-        </p>
+      <div className="docs-card-body">
+        <div className="docs-card-head">
+          <div className="docs-card-heading">
+            <h2><Link to={`/events/${event.id}`} className="docs-card-link">{event.title}</Link></h2>
+            <p className="docs-card-sub"><span><Clock size={13} /> {startsAt.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</span></p>
+          </div>
+          <p className="docs-card-count"><strong>{event.registration_count}</strong> registered</p>
+        </div>
+        <p className="event-card-location"><MapPin size={14} /> {event.location}</p>
+        <p className="docs-card-desc event-card-desc">{event.description}</p>
+        {capacityProgress !== null && <div className="event-capacity">
+          <div className="event-capacity-label"><span>Registration</span><strong>{event.registration_count} / {event.capacity}</strong></div>
+          <div className="event-capacity-track" role="progressbar" aria-label="Event registration capacity" aria-valuemin={0} aria-valuemax={100} aria-valuenow={capacityProgress}>
+            <span style={{ width: `${capacityProgress}%` }} />
+          </div>
+        </div>}
+        <div className="docs-card-foot">
+          <span className="docs-people-label">By {event.creator_name}</span>
+          <button className={`btn docs-card-open ${event.registered ? 'btn-ghost' : 'btn-primary'}`} onClick={() => onRegister(event)} disabled={registrationBusy === String(event.id) || (full && !event.registered)}>
+            {registrationBusy === String(event.id) ? 'Updating…' : event.registered ? 'Leave Event' : full ? 'Full' : 'Join Event'}
+          </button>
+        </div>
       </div>
-      <button className={`btn ${event.registered ? 'btn-ghost' : 'btn-primary'}`} onClick={() => onRegister(event)} disabled={full && !event.registered}>
-        {event.registered ? 'Cancel registration' : full ? 'Full' : 'Register'}
-      </button>
     </article>
   )
 }
@@ -638,6 +687,9 @@ export function Events({ user }) {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [creating, setCreating] = useState(false)
+  const [registrationBusy, setRegistrationBusy] = useState('')
+  const [sharing, setSharing] = useState(null)
+  const [notice, setNotice] = useState('')
   const key = `${query}:${page}:${refresh}`
   useEffect(() => {
     let active = true
@@ -651,9 +703,22 @@ export function Events({ user }) {
   const isLoading = result.key !== key || loading
   const canCreate = ['author', 'moderator', 'admin'].includes(user?.role)
   const register = async (event) => {
+    if (registrationBusy === String(event.id)) return
+    if (event.registered && !(await askConfirm({ title: `Leave ${event.title}?`, message: 'Your event registration will be cancelled.', confirmText: 'Leave event' }))) return
+    setRegistrationBusy(String(event.id))
     setError('')
-    try { await api(`/events/${event.id}/registration`, { method: 'PUT', body: { registered: !event.registered } }); setRefresh((value) => value + 1) }
+    try {
+      const { registered } = await api(`/events/${event.id}/registration`, { method: 'PUT', body: { registered: !event.registered } })
+      setResult((current) => ({
+        ...current,
+        items: current.items.map((item) => item.id === event.id
+          ? { ...item, registered, registration_count: Math.max(0, item.registration_count + (registered ? 1 : -1)) }
+          : item),
+      }))
+      setNotice(registered ? `You're registered for ${event.title}.` : `You left ${event.title}.`)
+    }
     catch (err) { setError(err.message) }
+    finally { setRegistrationBusy('') }
   }
   const create = async (submitEvent) => {
     submitEvent.preventDefault(); setSaving(true); setError('')
@@ -665,26 +730,45 @@ export function Events({ user }) {
   }
   const data = result.key === key ? result : null
   return (
-    <div className="page">
-      <PageHeader title="Communities" sub="Workshops, talks and meetups from the research community.">
-        {canCreate && !creating && <button className="btn btn-primary" onClick={() => setCreating(true)}><Plus size={16} /> New event</button>}
-      </PageHeader>
-      <CommunityTabs />
+    <div className="page workspace-page events-page">
+      <header className="workspace-hero events-hero">
+        <div className="workspace-hero-copy">
+          <p className="workspace-eyebrow"><CalendarBlank size={16} weight="bold" /> COMMUNITY CALENDAR</p>
+          <h1>Upcoming events</h1>
+          <p>Find workshops, talks, and meetups to share ideas and move your research forward.</p>
+          {canCreate && !creating && <button className="btn btn-primary" onClick={() => setCreating(true)}><Plus size={17} weight="bold" /> Create an event</button>}
+        </div>
+        <div className="workspace-hero-art" aria-hidden="true">
+          <span className="workspace-hero-orbit workspace-hero-orbit-one" />
+          <span className="workspace-hero-orbit workspace-hero-orbit-two" />
+          <span className="workspace-hero-icon"><CalendarBlank size={64} weight="duotone" /></span>
+          <span className="workspace-hero-tag"><Clock size={15} weight="bold" /> Ideas in motion</span>
+        </div>
+      </header>
       {error && <p className="alert" role="alert">{error}</p>}
+      {notice && <p className="notice" role="status">{notice}</p>}
+      <div className="community-toolbar events-toolbar">
+        <CommunityTabs />
+        <div className="field community-search event-search" role="search">
+          <label htmlFor="event-search" className="sr-only">Search events</label>
+          <MagnifyingGlass size={17} className="paper-search-icon" aria-hidden="true" />
+          <input id="event-search" type="search" maxLength={120} value={query} onChange={(e) => { setQuery(e.target.value); setPage(1) }} placeholder="Search events" />
+        </div>
+      </div>
       {canCreate && creating && <form className="panel form-panel event-create" onSubmit={create}><h2>New event</h2><div className="form-row">
         <div className="field"><label htmlFor="event-title">Title</label><input id="event-title" maxLength={200} required value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} /></div>
         <div className="field"><label htmlFor="event-kind">Event type</label><input id="event-kind" maxLength={80} required value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value })} placeholder="Workshop, webinar…" /></div>
       </div><div className="field"><label htmlFor="event-description">Description</label><textarea id="event-description" maxLength={3000} rows={3} required value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></div>
       <div className="form-row form-row-3"><div className="field"><label htmlFor="event-location">Location or meeting link</label><input id="event-location" maxLength={200} required value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} /></div><div className="field"><label htmlFor="event-start">Starts</label><input id="event-start" type="datetime-local" required value={form.startsAt} onChange={(e) => setForm({ ...form, startsAt: e.target.value })} /></div><div className="field"><label htmlFor="event-end">Ends</label><input id="event-end" type="datetime-local" required value={form.endsAt} onChange={(e) => setForm({ ...form, endsAt: e.target.value })} /></div></div>
       <div className="field"><label htmlFor="event-capacity">Capacity (optional)</label><input id="event-capacity" type="number" min="1" max="100000" value={form.capacity} onChange={(e) => setForm({ ...form, capacity: e.target.value })} placeholder="Unlimited" /></div><div className="form-actions"><button className="btn btn-primary" disabled={saving}>{saving ? 'Publishing…' : 'Publish event'}</button><button type="button" className="btn btn-ghost" onClick={() => setCreating(false)}>Cancel</button></div></form>}
-      <div className="field event-search"><label htmlFor="event-search" className="sr-only">Search events</label><input id="event-search" maxLength={120} value={query} onChange={(e) => { setQuery(e.target.value); setPage(1) }} placeholder="Search events" /></div>
       {result.key === key && result.error && <p className="alert" role="alert">{result.error}</p>}
       {isLoading && <p className="muted-sm">Loading events…</p>}
-      {items.length > 0 && <div className="stack stack-list">
-        {items.map((event) => <EventCard key={event.id} event={event} onRegister={register} />)}
+      {items.length > 0 && <div className="docs-grid event-grid">
+        {items.map((event) => <EventCard key={event.id} event={event} registrationBusy={registrationBusy} onRegister={register} onShare={setSharing} />)}
       </div>}
       {!isLoading && data?.total === 0 && <div className="panel empty"><h3>{query ? 'No events match your search' : 'No upcoming events'}</h3></div>}
       {!isLoading && data?.total > data?.limit && <div className="paper-pagination"><span className="muted-sm">{data.total} upcoming event{data.total === 1 ? '' : 's'} · Page {page} of {Math.ceil(data.total / data.limit)}</span><div><button className="btn btn-ghost" onClick={() => setPage((value) => Math.max(1, value - 1))} disabled={page <= 1}>Previous</button><button className="btn btn-ghost" onClick={() => setPage((value) => value + 1)} disabled={!data.hasMore}>Next</button></div></div>}
+      {sharing && <ShareDialog title={sharing.title} url={`${window.location.origin}/events/${sharing.id}`} description={`${sharing.kind} · ${sharing.location}`} onClose={() => setSharing(null)} />}
     </div>
   )
 }
@@ -696,18 +780,33 @@ export function EventDetail({ user }) {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [editing, setEditing] = useState(false)
+  const [participants, setParticipants] = useState([])
+  const [participantQuery, setParticipantQuery] = useState('')
+  const [sharing, setSharing] = useState(false)
+  const [notice, setNotice] = useState('')
   const load = async () => {
-    try { setEvent(await api(`/events/${id}`)); setError('') }
+    try {
+      const [detail, participantList] = await Promise.all([
+        api(`/events/${id}`),
+        api(`/events/${id}/participants?q=${encodeURIComponent(participantQuery.trim())}`),
+      ])
+      setEvent(detail)
+      setParticipants(participantList)
+      setError('')
+    }
     catch (err) { setError(err.message) }
     finally { setLoading(false) }
   }
   useEffect(() => {
     let active = true
-    api(`/events/${id}`).then((data) => { if (active) { setEvent(data); setError('') } })
+    Promise.all([
+      api(`/events/${id}`),
+      api(`/events/${id}/participants?q=${encodeURIComponent(participantQuery.trim())}`),
+    ]).then(([data, participantList]) => { if (active) { setEvent(data); setParticipants(participantList); setError('') } })
       .catch((err) => { if (active) setError(err.message) })
       .finally(() => { if (active) setLoading(false) })
     return () => { active = false }
-  }, [id])
+  }, [id, participantQuery])
   const update = async (submitEvent) => {
     submitEvent.preventDefault(); setSaving(true)
     try {
@@ -717,8 +816,14 @@ export function EventDetail({ user }) {
     finally { setSaving(false) }
   }
   const toggleRegistration = async () => {
+    if (event.registered && !(await askConfirm({ title: `Leave ${event.title}?`, message: 'Your event registration will be cancelled.', confirmText: 'Leave event' }))) return
     setSaving(true)
-    try { await api(`/events/${id}/registration`, { method: 'PUT', body: { registered: !event.registered } }); await load() }
+    try {
+      const { registered } = await api(`/events/${id}/registration`, { method: 'PUT', body: { registered: !event.registered } })
+      setEvent((current) => ({ ...current, registered, registration_count: Math.max(0, current.registration_count + (registered ? 1 : -1)) }))
+      setNotice(registered ? `You're registered for ${event.title}.` : `You left ${event.title}.`)
+      await load()
+    }
     catch (err) { setError(err.message) }
     finally { setSaving(false) }
   }
@@ -731,12 +836,32 @@ export function EventDetail({ user }) {
   if (!event) return <div className="page"><p className="alert" role="alert">{error || 'Event not found'}</p><Link to="/events">Back to events</Link></div>
   const canManage = event.can_manage && ['author', 'moderator', 'admin'].includes(user?.role)
   const full = event.capacity !== null && event.registration_count >= event.capacity
-  return <div className="page"><PageHeader title={event.title} sub={`${event.kind} · ${event.status}`} />{error && <p className="alert" role="alert">{error}</p>}
+  return <div className="page workspace-page event-detail-page"><PageHeader title={event.title} sub={`${event.kind} · ${event.status}`}>
+      <button type="button" className="btn btn-ghost" onClick={() => setSharing(true)}><ShareNetwork size={16} /> Share</button>
+    </PageHeader>{error && <p className="alert" role="alert">{error}</p>}{notice && <p className="notice" role="status">{notice}</p>}
     <article className="panel event-detail"><p>{event.description}</p><dl><dt>Starts</dt><dd>{new Date(event.starts_at).toLocaleString()}</dd><dt>Ends</dt><dd>{new Date(event.ends_at).toLocaleString()}</dd><dt>Location</dt><dd>{event.location}</dd><dt>Organizer</dt><dd>{event.creator_name}</dd><dt>Registrations</dt><dd>{event.registration_count}{event.capacity ? ` / ${event.capacity}` : ''}</dd></dl>
       {event.status === 'cancelled' && <p className="alert">This event has been cancelled.</p>}
-      <div className="article-actions">{event.status === 'published' && new Date(event.starts_at) > new Date() && <button className={`btn ${event.registered ? 'btn-ghost' : 'btn-primary'}`} onClick={toggleRegistration} disabled={saving || (full && !event.registered)}>{event.registered ? 'Cancel registration' : full ? 'Event full' : 'Register'}</button>}{canManage && event.status === 'published' && <><button className="btn btn-ghost" onClick={() => setEditing(!editing)}>{editing ? 'Stop editing' : 'Edit event'}</button><button className="btn btn-ghost btn-danger" onClick={cancel}>Cancel event</button></>}</div>
+      <div className="article-actions">{event.status === 'published' && new Date(event.starts_at) > new Date() && <button className={`btn ${event.registered ? 'btn-ghost' : 'btn-primary'}`} onClick={toggleRegistration} disabled={saving || (full && !event.registered)}>{saving ? 'Updating…' : event.registered ? 'Leave Event' : full ? 'Event full' : 'Join Event'}</button>}{canManage && event.status === 'published' && <><button className="btn btn-ghost" onClick={() => setEditing(!editing)}>{editing ? 'Stop editing' : 'Edit event'}</button><button className="btn btn-ghost btn-danger" onClick={cancel}>Cancel event</button></>}</div>
       {editing && canManage && <form className="community-edit" onSubmit={update}><label>Title<input maxLength={200} required value={event.title} onChange={(e) => setEvent({ ...event, title: e.target.value })} /></label><label>Description<textarea maxLength={3000} required value={event.description} onChange={(e) => setEvent({ ...event, description: e.target.value })} /></label><label>Event type<input maxLength={80} required value={event.kind} onChange={(e) => setEvent({ ...event, kind: e.target.value })} /></label><label>Location<input maxLength={200} required value={event.location} onChange={(e) => setEvent({ ...event, location: e.target.value })} /></label><label>Starts<input type="datetime-local" required value={new Date(new Date(event.starts_at).getTime() - new Date(event.starts_at).getTimezoneOffset() * 60000).toISOString().slice(0, 16)} onChange={(e) => setEvent({ ...event, starts_at: localDateTimeToIso(e.target.value) })} /></label><label>Ends<input type="datetime-local" required value={new Date(new Date(event.ends_at).getTime() - new Date(event.ends_at).getTimezoneOffset() * 60000).toISOString().slice(0, 16)} onChange={(e) => setEvent({ ...event, ends_at: localDateTimeToIso(e.target.value) })} /></label><label>Capacity<input type="number" min="1" max="100000" value={event.capacity ?? ''} onChange={(e) => setEvent({ ...event, capacity: e.target.value || null })} /></label><button className="btn btn-primary" disabled={saving}>Save event</button></form>}
-    </article><Link to="/events">Back to events</Link>
+    </article>
+    <section className="panel rail-card event-participants" aria-labelledby="event-participants-title">
+      <div className="rail-head"><h3 id="event-participants-title">Participants</h3><span className="muted-sm">{event.registration_count}</span></div>
+      <label className="field community-member-search">
+        <span className="sr-only">Search participants</span>
+        <input type="search" value={participantQuery} onChange={(event) => setParticipantQuery(event.target.value)} placeholder="Search participants" maxLength={120} />
+      </label>
+      <div className="community-member-list">
+        {participants.map((participant) => (
+          <div className="community-member" key={participant.user_id}>
+            <Avatar name={participant.name} src={participant.avatar_url} size="sm" />
+            <span><Link to={`/users/${participant.user_id}`}>{participant.name}</Link><small>Registered</small></span>
+          </div>
+        ))}
+        {participants.length === 0 && <p className="muted-sm">{participantQuery ? 'No participants match your search.' : 'No registrations yet.'}</p>}
+      </div>
+    </section>
+    {sharing && <ShareDialog title={event.title} url={`${window.location.origin}/events/${event.id}`} description={`${event.kind} · ${event.location}`} onClose={() => setSharing(false)} />}
+    <Link to="/events">Back to events</Link>
   </div>
 }
 
